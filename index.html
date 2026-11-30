@@ -205,9 +205,18 @@ const syncNow=async()=>{if(mfaEtape)return;
 const sbInit=async()=>{
   if(!window.supabase||SB_URL.startsWith('__'))return;
   try{
-    sb=supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:true,autoRefreshToken:true}});
-    const {data:{session}}=await sb.auth.getSession();sbUser=session?.user||null;
-    sb.auth.onAuthStateChange((ev,s)=>{sbUser=s?.user||null;if(ev==='PASSWORD_RECOVERY'){recovery=true;render()}});
+    const client=supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:true,autoRefreshToken:true}});
+    // La connexion est gardée sur l'appareil. Si le badge (jeton) a expiré et qu'il n'y a pas de réseau (métro…),
+    // Supabase ne peut pas le renouveler tout de suite : on NE déconnecte PAS, on garde la session et on réessaie plus tard.
+    let session=null,erreur=null;
+    try{const r=await client.auth.getSession();session=r.data.session;erreur=r.error}catch(e){erreur=e}
+    const st=sessionStockee();
+    sbUser=session?.user||((erreur||navigator.onLine===false)&&st?.user)||null;
+    sb=client;
+    sb.auth.onAuthStateChange((ev,s)=>{
+      if(s?.user)sbUser=s.user;
+      else if(ev==='SIGNED_OUT'){sbUser=null;render()}   // vraie déconnexion (voulue, ou session vraiment expirée)
+      if(ev==='PASSWORD_RECOVERY'){recovery=true;render()}});
     if(sbUser&&await besoinCode()){mfaEtape='code';apresMfa=()=>finConnexion(sbUser,false);return render()}
     if(sbUser){await prendreCompte(sbUser);debutSession(sbUser);syncNow()}
     render();
@@ -219,6 +228,9 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 // Connexion par e-mail + mot de passe (aucun e-mail envoyé : "Confirm email" est désactivé dans Supabase)
 /* ---------- Connexion obligatoire + mots de passe ---------- */
 let recovery=false,oubli=false,isAdmin=null;
+const sessionStockee=()=>{try{const k=Object.keys(localStorage).find(k=>/^sb-.*-auth-token$/.test(k));return k?JSON.parse(localStorage.getItem(k)):null}catch(e){return null}};
+// Le réseau revient : la session se renouvelle toute seule, puis on resynchronise
+if(typeof window!=='undefined')window.addEventListener('online',()=>{if(sb)sb.auth.getSession().then(()=>{syncNow();chargerAnnonces()}).catch(()=>{})});
 const sessionLocale=()=>{try{return Object.keys(localStorage).some(k=>/^sb-.*-auth-token$/.test(k))}catch(e){return false}};
 const sbPret=()=>typeof window!=='undefined'&&!!window.supabase&&!SB_URL.startsWith('__');
 // Tant qu'on n'est pas connecté, on n'affiche que l'écran de connexion
@@ -874,7 +886,14 @@ AV.infos=()=>`${enteteAdmin('Infos <b>EDT</b> ℹ️','Un message collé sur un 
    <button style="grid-column:1/-1">Publier</button></form>
    <p class="m" style="color:var(--mute);font-size:13px;margin:0">Heure : mets l'heure de début du cours concerné (ex : 08:15) pour que l'info s'affiche sur ce cours. Vide = toute la journée.</p></div>
   ${attente()}${adm?`<div class="card"><h2>Infos à venir</h2>${adm.infos.map(i=>`<div class="row"><span class="time">${fmtD(i.date)}${i.debut?'<br>'+esc(i.debut):''}</span><span class="t">${esc(i.texte)}</span><button class="x" data-idel="${esc(i.id)}" aria-label="Supprimer">×</button></div>`).join('')||'<p class="empty">Aucune info en cours.</p>'}</div>`:''}`;
-AV.comptes=()=>`${enteteAdmin('<b>Comptes</b> 👥','Gère les comptes de l\'app')}${attente()}
+const nouveauCode=()=>{const a='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',r=crypto.getRandomValues(new Uint8Array(8));return 'RT-'+[...r].map(x=>a[x%a.length]).join('').replace(/(.{4})/,'$1-')};
+const inscriptionCard=()=>{const i=adm?.inscription;if(!i)return '';
+  return `<div class="card" style="margin-bottom:16px;border-color:${i.ouvert?'var(--acc)':'var(--line)'}"><h2>Inscriptions ${i.ouvert?'<span class="tag">ouvertes</span>':'<span class="tag ds">fermées</span>'}</h2>
+   ${i.ouvert?`<p style="margin:0 0 4px">Code de la classe actuel :</p><div style="font:700 26px var(--mono);color:var(--acc);letter-spacing:2px;margin:4px 0 12px">${esc(i.code)}</div>`:'<p class="m" style="color:var(--mute);margin:0 0 12px">Personne ne peut créer de compte. Ouvre les inscriptions avec un code quand tu veux accueillir de nouveaux élèves.</p>'}
+   <form class="f" data-f="codeclasse" style="grid-template-columns:1fr auto"><input name="code" maxlength="30" placeholder="Nouveau code (ex : RT1C-2026)" value="${esc(nouveauCode())}" required style="font-family:var(--mono);text-transform:uppercase"><button>${i.ouvert?'Changer':'Ouvrir'}</button></form>
+   ${i.ouvert?'<button class="ghost" data-fermerinscr style="margin-top:4px">Fermer les inscriptions</button>':''}
+   <p class="m" style="color:var(--mute);font-size:13px;margin:10px 0 0">Donne le code de vive voix, pas sur un groupe. Change-le après chaque vague d'inscriptions : l'ancien ne marchera plus.</p></div>`};
+AV.comptes=()=>`${enteteAdmin('<b>Comptes</b> 👥','Gère les comptes de l\'app')}${attente()}${inscriptionCard()}
   ${adm?`<div class="card" style="margin-bottom:16px"><h2>${eleves().length} compte${eleves().length>1?'s':''}</h2>${eleves().map(u=>`<div class="row"><span class="t">${esc(u.email)}<div class="m">vu ${quand(u.derniere)} · créé le ${fmtD((u.cree||'').slice(0,10))}</div><div class="m" style="margin-top:4px">${u.notifs?'<span class="tag cy">🔔 notifs</span> ':''}${u.desactive?'<span class="tag ds">désactivé</span>':''}</div></span><button class="ghost" style="flex:none;font-size:14px;padding:6px 12px" data-ban="${esc(u.email)}" data-actif="${u.desactive?1:0}">${u.desactive?'Réactiver':'Désactiver'}</button></div>`).join('')||'<p class="empty">Personne pour l\'instant.</p>'}</div>`:''}
   <div class="card"><h2>Mot de passe provisoire</h2><form class="f" data-f="adminreset" style="grid-template-columns:1fr"><select name="email" required><option value="">Choisis le compte…</option>${eleves().map(u=>`<option>${esc(u.email)}</option>`).join('')}</select><input name="pw" type="text" minlength="10" placeholder="Mot de passe provisoire (10 caractères min.)" required><button>Réinitialiser</button></form>
   <p class="m" style="color:var(--mute);font-size:13px;margin:0">Donne-le à la personne de vive voix, et dis-lui de le changer tout de suite dans Moi → Sécurité.</p></div>`;
@@ -1249,6 +1268,7 @@ document.addEventListener('submit',async e=>{
   if(k==='chpw'){if(await changerMdp(d.pw,d.pw2))f.reset();return}
   if(k==='annonce'){if(await actionAdmin('/api/admin/annonce',{titre:d.titre,texte:d.texte,email:d.email||null},r=>`Annonce envoyée ✓ (${r.notifies} notif${r.notifies>1?'s':''})`))f.reset();return}
   if(k==='info'){if(await actionAdmin('/api/admin/info',{date:d.date,debut:d.debut,texte:d.texte,notif:!!d.notif},r=>`Info publiée ✓${d.notif?` (${r.notifies} notif${r.notifies>1?'s':''})`:''}`))f.reset();return}
+  if(k==='codeclasse'){if(await actionAdmin('/api/admin/inscription',{ouvert:true,code:d.code},'Inscriptions ouvertes avec ce code ✓'))render();return}
   if(k==='adminreset'){const {ok,d:r}=await appelAdmin('/api/admin/reset',{email:d.email.trim(),password:d.pw});toast(ok?'Mot de passe provisoire enregistré ✓':'Erreur : '+(r.erreur||'refusé'));if(ok)f.reset();return}
   if(k==='api'){S.set('apiUrl',d.url.trim());return loadEdt()}
   if(k==='ip')return calcIp(d.ip);
@@ -1348,6 +1368,7 @@ document.addEventListener('click',async e=>{
     S.set('cards',[...c,...nv]);toast(`${nv.length} flashcard${nv.length>1?'s':''} ajoutée${nv.length>1?'s':''} ✓`);t.disabled=true;return}
   if(t.dataset.adel&&confirm('Supprimer cette annonce ?'))return actionAdmin('/api/admin/annonce/suppr',{id:t.dataset.adel},'Annonce supprimée');
   if(t.dataset.idel&&confirm('Supprimer cette info ?'))return actionAdmin('/api/admin/info/suppr',{id:t.dataset.idel},'Info supprimée');
+  if(t.dataset.fermerinscr!==undefined){if(confirm('Fermer les inscriptions ?'))return actionAdmin('/api/admin/inscription',{ouvert:false},'Inscriptions fermées');return}
   if(t.dataset.ban){const on=t.dataset.actif==='1';if(confirm(`${on?'Réactiver':'Désactiver'} ${t.dataset.ban} ?`))return actionAdmin('/api/admin/compte',{email:t.dataset.ban,actif:on},on?'Compte réactivé ✓':'Compte désactivé');return}
   if(t.dataset.annlu!==undefined){S.set('annLu',annonces()[0].created_at);majBadge();return render()}
   if(t.dataset.preset){const [tr,pa]=t.dataset.preset.split('-').map(Number);S.raw('pomoCfg',{...pomoCfg(),travail:tr,pause:pa});return render()}
